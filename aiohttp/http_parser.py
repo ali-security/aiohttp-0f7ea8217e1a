@@ -143,6 +143,18 @@ DIGITS: Final[Pattern[str]] = re.compile(r"\d+", re.ASCII)
 HEXDIGITS: Final[Pattern[bytes]] = re.compile(rb"[0-9a-fA-F]+")
 
 
+def _is_ascii(s: str) -> bool:
+    """Return True if s only contains ascii characters.
+
+    Portable replacement for str.isascii(), which requires Python 3.7+.
+    """
+    try:
+        s.encode("ascii")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class RawRequestMessage(NamedTuple):
     method: str
     path: str
@@ -598,7 +610,8 @@ class HttpParser(abc.ABC, Generic[_MsgT]):
 
         # encoding
         enc = headers.get(hdrs.CONTENT_ENCODING)
-        if enc:
+        # .lower() can transform non-ascii characters, so must check ascii first.
+        if enc and _is_ascii(enc):
             enc = enc.lower()
             if enc in ("gzip", "deflate", "br"):
                 encoding = enc
@@ -606,7 +619,8 @@ class HttpParser(abc.ABC, Generic[_MsgT]):
         # chunking
         te = headers.get(hdrs.TRANSFER_ENCODING)
         if te is not None:
-            if "chunked" == te.lower():
+            # .lower() transforms some non-ascii chars, so must check first.
+            if _is_ascii(te) and te.lower() == "chunked":
                 chunked = True
             else:
                 raise BadHttpMessage("Request has invalid `Transfer-Encoding`")

@@ -106,6 +106,15 @@ cdef inline object find_header(bytes raw_header):
     return headers[idx]
 
 
+cdef inline bint _is_ascii(str s):
+    # Portable replacement for str.isascii(), which requires Python 3.7+.
+    try:
+        s.encode('ascii')
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 @cython.freelist(DEFAULT_FREELIST_SIZE)
 cdef class RawRequestMessage:
     cdef readonly str method
@@ -436,9 +445,11 @@ cdef class HttpParser:
         enc = self._content_encoding
         if enc is not None:
             self._content_encoding = None
-            enc = enc.lower()
-            if enc in ('gzip', 'deflate', 'br'):
-                encoding = enc
+            # .lower() can transform non-ascii characters, so check ascii first.
+            if _is_ascii(enc):
+                enc = enc.lower()
+                if enc in ('gzip', 'deflate', 'br'):
+                    encoding = enc
 
         if self._cparser.type == cparser.HTTP_REQUEST:
             msg = _new_request_message(

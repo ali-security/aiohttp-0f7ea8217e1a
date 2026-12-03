@@ -1,6 +1,7 @@
 # Tests for aiohttp/protocol.py
 
 import asyncio
+import gzip
 import re
 import zlib
 from typing import Any, Dict, List
@@ -422,6 +423,26 @@ def test_request_chunked(parser) -> None:
     assert isinstance(payload, streams.StreamReader)
 
 
+# U+212A KELVIN SIGN is not ascii, yet KELVIN_SIGN.lower() == "k", so a
+# case-insensitive comparison written as .lower() treats the header values below
+# as "chunked"/"websocket" while a proxy matching raw bytes does not.
+KELVIN_SIGN = chr(0x212A)
+TE_NON_ASCII = "chun" + KELVIN_SIGN + "ed"
+UPGRADE_NON_ASCII = "websoc" + KELVIN_SIGN + "et"
+
+
+def test_te_header_non_ascii(parser) -> None:
+    text = "GET /test HTTP/1.1\r\nTransfer-Encoding: " + TE_NON_ASCII + "\r\n\r\n"
+    with pytest.raises(http_exceptions.BadHttpMessage):
+        parser.feed_data(text.encode())
+
+
+def test_upgrade_header_non_ascii(parser) -> None:
+    text = "GET /test HTTP/1.1\r\nUpgrade: " + UPGRADE_NON_ASCII + "\r\n\r\n"
+    messages, upgrade, tail = parser.feed_data(text.encode())
+    assert not upgrade
+
+
 def test_request_te_chunked_with_content_length(parser: Any) -> None:
     text = (
         b"GET /test HTTP/1.1\r\n"
@@ -484,6 +505,42 @@ def test_compression_brotli(parser) -> None:
     messages, upgrade, tail = parser.feed_data(text)
     msg = messages[0][0]
     assert msg.compression == "br"
+
+
+def test_compression_case_insensitive(parser) -> None:
+    text = b"GET /test HTTP/1.1\r\nHost: a\r\ncontent-encoding: GZiP\r\n\r\n"
+    messages, upgrade, tail = parser.feed_data(text)
+    msg = messages[0][0]
+    assert msg.compression == "gzip"
+    # Headers mapping keeps Content-Encoding as received.
+    assert msg.headers.get("Content-Encoding") == "GZiP"
+
+
+async def test_compression_case_insensitive_decodes_body(response) -> None:
+    original = b"hello mixed-case content-encoding"
+    compressed = gzip.compress(original)
+    text = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Length: " + str(len(compressed)).encode() + b"\r\n"
+        b"Content-Encoding: Gzip\r\n"
+        b"\r\n"
+    ) + compressed
+    messages, upgrade, tail = response.feed_data(text)
+    msg, payload = messages[0][0], messages[0][-1]
+    assert msg.compression == "gzip"
+    assert msg.headers.get("Content-Encoding") == "Gzip"
+    assert await payload.read() == original
+
+
+def test_compression_non_ascii(parser) -> None:
+    # U+FB02 LATIN SMALL LIGATURE FL case-folds to "fl", so "de<FL>ate" is a
+    # non-ascii look-alike of "deflate".
+    enc = ("de" + chr(0xFB02) + "ate").encode()
+    text = b"GET /test HTTP/1.1\r\ncontent-encoding: " + enc + b"\r\n\r\n"
+    messages, upgrade, tail = parser.feed_data(text)
+    msg = messages[0][0]
+    # Non-ascii input should not evaluate to a valid encoding scheme.
+    assert msg.compression is None
 
 
 def test_compression_unknown(parser) -> None:
